@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 
 	scwinstance "github.com/scaleway/scaleway-sdk-go/api/instance/v1"
@@ -271,6 +272,59 @@ func instanceZone(instanceServer *scwinstance.Server) (cloudprovider.Zone, error
 	}, nil
 }
 
+// getServerByPublicIP returns the *instance.Server owning the given public IP.
+// It is how external Kosmos nodes are resolved: their providerID and node name are generated at
+// registration and match no Scaleway resource, but the node carries the public IP of the machine
+// it runs on in the k8s.scw.cloud/node-public-ip label.
+func (i *instances) getServerByPublicIP(ctx context.Context, ip net.IP) (*scwinstance.Server, error) {
+	if ip == nil {
+		return nil, cloudprovider.InstanceNotFound
+	}
+
+	var instanceServer *scwinstance.Server
+	allZones := (*scwinstance.API)(nil).Zones()
+	for _, zoneReq := range allZones {
+		resp, err := i.api.ListServers(&scwinstance.ListServersRequest{
+			Zone:   zoneReq,
+			WithIP: &ip,
+		}, scw.WithAllPages(), scw.WithContext(ctx))
+
+		if err != nil {
+			if is404Error(err) {
+				continue
+			}
+			return nil, err
+		}
+
+		for _, srv := range resp.Servers {
+			if srvMatchesIP(srv, ip) {
+				if instanceServer != nil {
+					klog.Errorf("more than one server matching the ip %s", ip)
+					return nil, InstanceDuplicated
+				}
+				instanceServer = srv
+			}
+		}
+	}
+
+	if instanceServer == nil {
+		return nil, cloudprovider.InstanceNotFound
+	}
+
+	return instanceServer, nil
+}
+
+// srvMatchesIP reports whether one of the server public IPs is the given one.
+func srvMatchesIP(srv *scwinstance.Server, ip net.IP) bool {
+	for _, publicIP := range srv.PublicIPs {
+		if publicIP != nil && publicIP.Address.Equal(ip) {
+			return true
+		}
+	}
+
+	return srv.PublicIP != nil && srv.PublicIP.Address.Equal(ip)
+}
+
 // getServerByName returns a *instance.Server matching a name
 // it must match the exact name
 func (i *instances) getServerByName(ctx context.Context, name string) (*scwinstance.Server, error) {
@@ -319,6 +373,12 @@ func (i *instances) getServerByProviderID(ctx context.Context, providerID string
 	_, zone, id, err := ServerInfoFromProviderID(providerID)
 	if err != nil {
 		return nil, err
+	}
+
+	// The providerID of an external Kosmos node carries neither a zone nor the id of the
+	// machine behind the node, so it cannot be resolved through the API below.
+	if isExternalProviderID(providerID) {
+		return nil, cloudprovider.InstanceNotFound
 	}
 
 	resp, err := i.api.GetServer(&scwinstance.GetServerRequest{
@@ -389,9 +449,16 @@ func (i *instances) InstanceMetadata(ctx context.Context, node *v1.Node) (*cloud
 	var instance *scwinstance.Server
 	var err error
 
-	if isNodeExternal(node) {
+	switch {
+	case isExternalProviderID(node.Spec.ProviderID):
+		ip, ok := nodePublicIP(node)
+		if !ok {
+			return nil, fmt.Errorf("external node %s has no valid %s label", node.Name, nodeLabelNodePublicIP)
+		}
+		instance, err = i.getServerByPublicIP(ctx, ip)
+	case isNodeExternal(node):
 		instance, err = i.getServerByName(ctx, node.Name)
-	} else {
+	default:
 		instance, err = i.getServerByProviderID(ctx, node.Spec.ProviderID)
 	}
 

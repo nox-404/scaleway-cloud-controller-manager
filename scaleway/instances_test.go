@@ -99,9 +99,27 @@ func newFakeInstanceAPI() *fakeInstanceAPI {
 					Netmask: "64",
 				},
 			},
-			// a server without flexible ip
-			"a7ab9055-5fe2-4009-afd0-7787399e6755": {
+			// an external node attached to a Kosmos cluster
+			"272cd100-44ab-474c-929a-80facbaf6ccb": {
 				Zone:           "fr-par-1",
+				Name:           "kosmos-external-1",
+				Tags:           []string{"kapsule", "cluster=9ebc566b-eb6e-4acc-87d9-b6141e99e625"},
+				CommercialType: "DEV1-M",
+				State:          scwinstance.ServerStateRunning,
+				PublicIP: &scwinstance.ServerIP{
+					Address: net.ParseIP("51.158.127.120"),
+					Dynamic: true,
+				},
+				PublicIPs: []*scwinstance.ServerIP{
+					{
+						Address:          net.ParseIP("51.158.127.120"),
+						ProvisioningMode: scwinstance.ServerIPProvisioningModeDHCP,
+						Family:           scwinstance.ServerIPIPFamilyInet,
+					},
+				},
+			},
+			// a server without flexible ip
+			"a7ab9055-5fe2-4009-afd0-7787399e6755": {				Zone:           "fr-par-1",
 				Name:           "scw-charming-feistel",
 				CommercialType: "GP1-XS",
 				State:          scwinstance.ServerStateRunning,
@@ -216,6 +234,10 @@ func (f *fakeInstanceAPI) ListServers(req *scwinstance.ListServersRequest, opts 
 	servers := make([]*scwinstance.Server, 0)
 	for id, server := range f.Servers {
 		if req.Zone != server.Zone {
+			continue
+		}
+
+		if req.WithIP != nil && !srvMatchesIP(server, *req.WithIP) {
 			continue
 		}
 
@@ -711,6 +733,64 @@ func TestInstances_InstanceMetadata(t *testing.T) {
 		Equals(t, nodeType, metadata.InstanceType)
 		Equals(t, providerID, metadata.ProviderID)
 
+	})
+
+	// External Kosmos nodes are registered with a providerID and a node name that match no
+	// Scaleway resource, so the machine is resolved through the public IP of the node instead.
+	t.Run("External by public IP", func(t *testing.T) {
+		metadata, err := instance.InstanceMetadata(context.TODO(), &v1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "scw-kosmos-external-8eae5b91aa9a4d2a9ee3ffa395",
+				Labels: map[string]string{
+					nodeLabelNodePublicIP: "51.158.127.120",
+				},
+			},
+			Spec: v1.NodeSpec{
+				ProviderID: "scaleway://external/unknown/8eae5b91-aa9a-4d2a-9ee3-ffa3951fef67",
+			},
+		})
+
+		AssertNoError(t, err)
+		Equals(t, []v1.NodeAddress{
+			{Type: v1.NodeHostName, Address: "kosmos-external-1"},
+			{Type: v1.NodeExternalIP, Address: "51.158.127.120"},
+			{Type: v1.NodeExternalDNS, Address: "272cd100-44ab-474c-929a-80facbaf6ccb.pub.instances.scw.cloud"},
+		}, metadata.NodeAddresses)
+		Equals(t, "DEV1-M", metadata.InstanceType)
+		Equals(t, "fr-par", metadata.Region)
+		Equals(t, "fr-par-1", metadata.Zone)
+		Equals(t, "scaleway://instance/fr-par-1/272cd100-44ab-474c-929a-80facbaf6ccb", metadata.ProviderID)
+	})
+
+	t.Run("External without public IP label", func(t *testing.T) {
+		_, err := instance.InstanceMetadata(context.TODO(), &v1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "scw-kosmos-external-8eae5b91aa9a4d2a9ee3ffa395",
+			},
+			Spec: v1.NodeSpec{
+				ProviderID: "scaleway://external/unknown/8eae5b91-aa9a-4d2a-9ee3-ffa3951fef67",
+			},
+		})
+
+		if err == nil {
+			t.Fatal("expected an error when the public IP label is missing")
+		}
+	})
+
+	t.Run("External with unknown public IP", func(t *testing.T) {
+		_, err := instance.InstanceMetadata(context.TODO(), &v1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "scw-kosmos-external-8eae5b91aa9a4d2a9ee3ffa395",
+				Labels: map[string]string{
+					nodeLabelNodePublicIP: "192.0.2.1",
+				},
+			},
+			Spec: v1.NodeSpec{
+				ProviderID: "scaleway://external/unknown/8eae5b91-aa9a-4d2a-9ee3-ffa3951fef67",
+			},
+		})
+
+		Equals(t, cloudprovider.InstanceNotFound, err)
 	})
 }
 
