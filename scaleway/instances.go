@@ -389,7 +389,7 @@ func (i *instances) InstanceMetadata(ctx context.Context, node *v1.Node) (*cloud
 	var instance *scwinstance.Server
 	var err error
 
-	if node.Spec.ProviderID == "" {
+	if isNodeExternal(node) {
 		instance, err = i.getServerByName(ctx, node.Name)
 	} else {
 		instance, err = i.getServerByProviderID(ctx, node.Spec.ProviderID)

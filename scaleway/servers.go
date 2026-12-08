@@ -15,6 +15,7 @@ import (
 const (
 	InstanceTypeInstance = "instance"
 	InstanceTypeBaremtal = "baremetal"
+	InstanceTypeExternal = "external"
 
 	// nodeLabelDisableLifeCycle is a label for nulling cloudprovider.InstancesV2 interface
 	nodeLabelDisableLifeCycle = "k8s.scw.cloud/disable-lifecycle"
@@ -211,6 +212,11 @@ func (s *servers) InstanceShutdown(ctx context.Context, node *v1.Node) (bool, er
 // translated into specific fields in the Node object on registration.
 // Use the node.name or node.spec.providerID field to find the node in the cloud provider.
 func (s *servers) InstanceMetadata(ctx context.Context, node *v1.Node) (*cloudprovider.InstanceMetadata, error) {
+	metadata, err := s.searchMetadata(ctx, node)
+	if err != nil {
+		return nil, err
+	}
+
 	if address, ok := node.Labels[nodeLabelNodePublicIP]; ok {
 		addresses := []v1.NodeAddress{
 			{Type: v1.NodeExternalIP, Address: address},
@@ -222,17 +228,20 @@ func (s *servers) InstanceMetadata(ctx context.Context, node *v1.Node) (*cloudpr
 			}
 		}
 
-		return &cloudprovider.InstanceMetadata{
-			NodeAddresses: addresses,
-		}, nil
+		metadata.NodeAddresses = addresses
 	}
 
-	if node.Spec.ProviderID == "" {
+	return metadata, nil
+}
+
+func (s *servers) searchMetadata(ctx context.Context, node *v1.Node) (*cloudprovider.InstanceMetadata, error) {
+	if isNodeExternal(node) {
 		metadata, err := s.instances.InstanceMetadata(ctx, node)
 		if err == cloudprovider.InstanceNotFound {
 			return s.baremetal.InstanceMetadata(ctx, node)
 		}
 		return metadata, err
 	}
+
 	return s.getImplementationByProviderID(node.Spec.ProviderID).InstanceMetadata(ctx, node)
 }

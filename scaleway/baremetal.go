@@ -314,7 +314,7 @@ func (b *baremetal) InstanceMetadata(ctx context.Context, node *v1.Node) (*cloud
 	var bm *scwbaremetal.Server
 	var err error
 
-	if node.Spec.ProviderID == "" {
+	if isNodeExternal(node) {
 		bm, err = b.getServerByName(ctx, node.Name)
 	} else {
 		bm, err = b.getServerByProviderID(ctx, node.Spec.ProviderID)
